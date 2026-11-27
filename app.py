@@ -14,7 +14,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 st.set_page_config(
-    page_title="e-Defter & e-Fatura Envanter ve Denetim Portalı",
+    page_title="e-Defter & Satış Faturası Envanter ve Denetim Portalı",
     page_icon="📊",
     layout="wide",
 )
@@ -28,7 +28,7 @@ if "auth_ok" not in st.session_state:
     st.session_state.auth_ok = False
 
 if not st.session_state.auth_ok:
-    st.markdown("## e-Defter & e-Fatura Envanter ve Denetim Portalı")
+    st.markdown("## e-Defter & Satış Faturası Envanter ve Denetim Portalı")
     st.caption("Devam etmek için erişim şifresini girin.")
 
     _, mid_col, _ = st.columns([1, 1.3, 1])
@@ -84,7 +84,7 @@ def _format_df_ondalik(df, num_cols=None, int_cols=None, decimals=2):
 
 
 # =========================================================
-# 1. XML AYRIŞTIRICILAR (E-DEFTER -Y- & UBL-TR E-FATURA)
+# 1. XML AYRIŞTIRICILAR (E-DEFTER -Y- & UBL-TR SATIŞ FATURASI)
 # =========================================================
 def _local(tag):
     return tag.split("}")[-1] if tag else ""
@@ -141,128 +141,132 @@ def _parse_party_info(party_wrapper):
     return vkn, unvan
 
 
-def parse_single_xml_bytes(xml_bytes, kaynak_adi):
+def parse_fatura_xml_bytes(xml_bytes, kaynak_adi):
     root = ET.fromstring(xml_bytes)
-    root_ln = _local(root.tag)
+    if _local(root.tag) != "Invoice":
+        return [], []
 
-    # A) UBL-TR E-FATURA / E-ARŞİV XML
-    if root_ln == "Invoice":
-        fatura_no = fatura_tarihi = fatura_tipi = senaryo = ""
-        para_birimi = "TRY"
-        satici_vkn = satici_adi = alici_vkn = alici_adi = ""
-        matrah_top = kdv_top = genel_top = 0.0
+    fatura_no = fatura_tarihi = fatura_tipi = senaryo = ""
+    para_birimi = "TRY"
+    satici_vkn = satici_adi = alici_vkn = alici_adi = ""
+    matrah_top = kdv_top = genel_top = 0.0
 
-        for child in root:
-            cln = _local(child.tag)
-            ctxt = (child.text or "").strip()
-            if cln == "ID" and ctxt:
-                fatura_no = ctxt
-            elif cln == "IssueDate" and ctxt:
-                fatura_tarihi = ctxt
-            elif cln == "InvoiceTypeCode" and ctxt:
-                fatura_tipi = ctxt
-            elif cln == "ProfileID" and ctxt:
-                senaryo = ctxt
-            elif cln == "DocumentCurrencyCode" and ctxt:
-                para_birimi = ctxt
-            elif cln == "AccountingSupplierParty":
-                satici_vkn, satici_adi = _parse_party_info(child)
-            elif cln == "AccountingCustomerParty":
-                alici_vkn, alici_adi = _parse_party_info(child)
-            elif cln == "TaxTotal":
-                for t_el in child:
-                    if _local(t_el.tag) == "TaxAmount":
-                        kdv_top = _to_float(t_el.text)
-            elif cln == "LegalMonetaryTotal":
-                for m_el in child:
-                    mln = _local(m_el.tag)
-                    if mln == "TaxExclusiveAmount":
-                        matrah_top = _to_float(m_el.text)
-                    elif mln == "PayableAmount":
-                        genel_top = _to_float(m_el.text)
+    for child in root:
+        cln = _local(child.tag)
+        ctxt = (child.text or "").strip()
+        if cln == "ID" and ctxt:
+            fatura_no = ctxt
+        elif cln == "IssueDate" and ctxt:
+            fatura_tarihi = ctxt
+        elif cln == "InvoiceTypeCode" and ctxt:
+            fatura_tipi = ctxt
+        elif cln == "ProfileID" and ctxt:
+            senaryo = ctxt
+        elif cln == "DocumentCurrencyCode" and ctxt:
+            para_birimi = ctxt
+        elif cln == "AccountingSupplierParty":
+            satici_vkn, satici_adi = _parse_party_info(child)
+        elif cln == "AccountingCustomerParty":
+            alici_vkn, alici_adi = _parse_party_info(child)
+        elif cln == "TaxTotal":
+            for t_el in child:
+                if _local(t_el.tag) == "TaxAmount":
+                    kdv_top = _to_float(t_el.text)
+        elif cln == "LegalMonetaryTotal":
+            for m_el in child:
+                mln = _local(m_el.tag)
+                if mln == "TaxExclusiveAmount":
+                    matrah_top = _to_float(m_el.text)
+                elif mln == "PayableAmount":
+                    genel_top = _to_float(m_el.text)
 
-        fatura_baslik = {
+    fatura_baslik = {
+        "Kaynak": kaynak_adi,
+        "Fatura_No": fatura_no,
+        "Fatura_Tarihi": fatura_tarihi,
+        "Yil": fatura_tarihi[:4] if len(fatura_tarihi) >= 4 else "Bilinmiyor",
+        "Ay": fatura_tarihi[:7] if len(fatura_tarihi) >= 7 else "Bilinmiyor",
+        "Fatura_Tipi": fatura_tipi,
+        "Senaryo": senaryo,
+        "Satici_VKN": satici_vkn,
+        "Satici_Unvan": satici_adi,
+        "Alici_VKN": alici_vkn,
+        "Alici_Unvan": alici_adi,
+        "Para_Birimi": para_birimi,
+        "Matrah_TL": round(matrah_top, 2),
+        "KDV_TL": round(kdv_top, 2),
+        "Genel_Toplam_TL": round(genel_top, 2),
+    }
+
+    kalem_satirlari = []
+    for line in root.iter():
+        if _local(line.tag) != "InvoiceLine":
+            continue
+        satir_no = birim_kod = mal_adi = stok_kodu = ""
+        miktar = satir_tutar = satir_kdv = kdv_oran = birim_fiyat = 0.0
+
+        for sub in line:
+            sln = _local(sub.tag)
+            if sln == "ID":
+                satir_no = (sub.text or "").strip()
+            elif sln == "InvoicedQuantity":
+                miktar = _to_float(sub.text)
+                birim_kod = (sub.attrib.get("unitCode") or "").strip()
+            elif sln == "LineExtensionAmount":
+                satir_tutar = _to_float(sub.text)
+            elif sln == "TaxTotal":
+                for tx in sub.iter():
+                    txln = _local(tx.tag)
+                    if txln == "TaxAmount" and satir_kdv == 0.0:
+                        satir_kdv = _to_float(tx.text)
+                    elif txln == "Percent" and kdv_oran == 0.0:
+                        kdv_oran = _to_float(tx.text)
+            elif sln == "Item":
+                for it in sub.iter():
+                    itln = _local(it.tag)
+                    if itln == "Name" and not mal_adi:
+                        mal_adi = (it.text or "").strip()
+                    elif itln == "SellersItemIdentification":
+                        for sid in it:
+                            if _local(sid.tag) == "ID" and (sid.text or "").strip():
+                                stok_kodu = (sid.text or "").strip()
+            elif sln == "Price":
+                for pr in sub.iter():
+                    if _local(pr.tag) == "PriceAmount":
+                        birim_fiyat = _to_float(pr.text)
+
+        kalem_satirlari.append({
             "Kaynak": kaynak_adi,
             "Fatura_No": fatura_no,
             "Fatura_Tarihi": fatura_tarihi,
             "Yil": fatura_tarihi[:4] if len(fatura_tarihi) >= 4 else "Bilinmiyor",
             "Ay": fatura_tarihi[:7] if len(fatura_tarihi) >= 7 else "Bilinmiyor",
             "Fatura_Tipi": fatura_tipi,
-            "Senaryo": senaryo,
             "Satici_VKN": satici_vkn,
             "Satici_Unvan": satici_adi,
             "Alici_VKN": alici_vkn,
             "Alici_Unvan": alici_adi,
-            "Para_Birimi": para_birimi,
-            "Matrah_TL": round(matrah_top, 2),
-            "KDV_TL": round(kdv_top, 2),
-            "Genel_Toplam_TL": round(genel_top, 2),
-        }
+            "Satir_No": satir_no,
+            "Stok_Kodu": stok_kodu or "KODSUZ",
+            "Norm_Kod": _norm_kod(stok_kodu),
+            "Mal_Hizmet_Adi": mal_adi,
+            "Miktar": round(miktar, 4),
+            "Birim_Kodu": birim_kod,
+            "Birim_Fiyat": round(birim_fiyat, 4),
+            "Matrah_TL": round(satir_tutar, 2),
+            "KDV_Orani": round(kdv_oran, 2),
+            "KDV_TL": round(satir_kdv, 2),
+            "Toplam_TL": round(satir_tutar + satir_kdv, 2),
+        })
 
-        kalem_satirlari = []
-        for line in root.iter():
-            if _local(line.tag) != "InvoiceLine":
-                continue
-            satir_no = birim_kod = mal_adi = stok_kodu = ""
-            miktar = satir_tutar = satir_kdv = kdv_oran = birim_fiyat = 0.0
+    return [fatura_baslik], kalem_satirlari
 
-            for sub in line:
-                sln = _local(sub.tag)
-                if sln == "ID":
-                    satir_no = (sub.text or "").strip()
-                elif sln == "InvoicedQuantity":
-                    miktar = _to_float(sub.text)
-                    birim_kod = (sub.attrib.get("unitCode") or "").strip()
-                elif sln == "LineExtensionAmount":
-                    satir_tutar = _to_float(sub.text)
-                elif sln == "TaxTotal":
-                    for tx in sub.iter():
-                        txln = _local(tx.tag)
-                        if txln == "TaxAmount" and satir_kdv == 0.0:
-                            satir_kdv = _to_float(tx.text)
-                        elif txln == "Percent" and kdv_oran == 0.0:
-                            kdv_oran = _to_float(tx.text)
-                elif sln == "Item":
-                    for it in sub.iter():
-                        itln = _local(it.tag)
-                        if itln == "Name" and not mal_adi:
-                            mal_adi = (it.text or "").strip()
-                        elif itln == "SellersItemIdentification":
-                            for sid in it:
-                                if _local(sid.tag) == "ID" and (sid.text or "").strip():
-                                    stok_kodu = (sid.text or "").strip()
-                elif sln == "Price":
-                    for pr in sub.iter():
-                        if _local(pr.tag) == "PriceAmount":
-                            birim_fiyat = _to_float(pr.text)
 
-            kalem_satirlari.append({
-                "Kaynak": kaynak_adi,
-                "Fatura_No": fatura_no,
-                "Fatura_Tarihi": fatura_tarihi,
-                "Yil": fatura_tarihi[:4] if len(fatura_tarihi) >= 4 else "Bilinmiyor",
-                "Ay": fatura_tarihi[:7] if len(fatura_tarihi) >= 7 else "Bilinmiyor",
-                "Fatura_Tipi": fatura_tipi,
-                "Satici_VKN": satici_vkn,
-                "Satici_Unvan": satici_adi,
-                "Alici_VKN": alici_vkn,
-                "Alici_Unvan": alici_adi,
-                "Satir_No": satir_no,
-                "Stok_Kodu": stok_kodu or "KODSUZ",
-                "Norm_Kod": _norm_kod(stok_kodu),
-                "Mal_Hizmet_Adi": mal_adi,
-                "Miktar": round(miktar, 4),
-                "Birim_Kodu": birim_kod,
-                "Birim_Fiyat": round(birim_fiyat, 4),
-                "Matrah_TL": round(satir_tutar, 2),
-                "KDV_Orani": round(kdv_oran, 2),
-                "KDV_TL": round(satir_kdv, 2),
-                "Toplam_TL": round(satir_tutar + satir_kdv, 2),
-            })
+def parse_yevmiye_xml_bytes(xml_bytes, kaynak_adi):
+    root = ET.fromstring(xml_bytes)
+    if _local(root.tag) == "Invoice":
+        return []
 
-        return [], [fatura_baslik], kalem_satirlari
-
-    # B) E-DEFTER YEVMİYE (-Y-) XML
     satirlar = []
     cur_entry_no = cur_entry_date = ""
     found_gl = False
@@ -388,7 +392,7 @@ def parse_single_xml_bytes(xml_bytes, kaynak_adi):
                         "Aciklama": desc,
                     })
 
-    return satirlar, [], []
+    return satirlar
 
 
 def _collect_files(zip_bytes, prefix, out_list):
@@ -406,7 +410,7 @@ def _collect_files(zip_bytes, prefix, out_list):
 
 
 @st.cache_data(show_spinner=False)
-def islenmis_tum_xml_verisi(files_tuple):
+def islenmis_edefter_verisi(files_tuple):
     xml_items = []
     for fn, content in files_tuple:
         if fn.lower().endswith(".zip"):
@@ -414,16 +418,31 @@ def islenmis_tum_xml_verisi(files_tuple):
         elif fn.lower().endswith(".xml"):
             xml_items.append((fn, content))
 
-    yev_rows, fat_baslik_rows, fat_kalem_rows = [], [], []
+    all_rows = []
     if xml_items:
         with ThreadPoolExecutor(max_workers=8) as pool:
-            for fut in [pool.submit(parse_single_xml_bytes, b, k) for k, b in xml_items]:
-                yr, fb, fk = fut.result()
-                yev_rows.extend(yr)
-                fat_baslik_rows.extend(fb)
-                fat_kalem_rows.extend(fk)
+            for fut in [pool.submit(parse_yevmiye_xml_bytes, b, k) for k, b in xml_items]:
+                all_rows.extend(fut.result())
+    return pd.DataFrame(all_rows)
 
-    return pd.DataFrame(yev_rows), pd.DataFrame(fat_baslik_rows), pd.DataFrame(fat_kalem_rows)
+
+@st.cache_data(show_spinner=False)
+def islenmis_fatura_verisi(files_tuple):
+    xml_items = []
+    for fn, content in files_tuple:
+        if fn.lower().endswith(".zip"):
+            _collect_files(content, fn, xml_items)
+        elif fn.lower().endswith(".xml"):
+            xml_items.append((fn, content))
+
+    baslik_rows, kalem_rows = [], []
+    if xml_items:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for fut in [pool.submit(parse_fatura_xml_bytes, b, k) for k, b in xml_items]:
+                fb, fk = fut.result()
+                baslik_rows.extend(fb)
+                kalem_rows.extend(fk)
+    return pd.DataFrame(baslik_rows), pd.DataFrame(kalem_rows)
 
 
 # =========================================================
@@ -439,7 +458,7 @@ def build_envanter_excel_bytes(
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
         pd.DataFrame().to_excel(writer, sheet_name="0_Dashboard", index=False)
         devir_kontrol_df.to_excel(writer, sheet_name="1_Envanter_Devir", index=False)
-        fatura_stok_ozet_df.to_excel(writer, sheet_name="2_Fatura_Kalemleri", index=False)
+        fatura_stok_ozet_df.to_excel(writer, sheet_name="2_Satis_Fatura_Kalemleri", index=False)
         aylik_envanter_df.to_excel(writer, sheet_name="3_Aylik_Stok_Satis", index=False)
         kod_mutabakat_df.to_excel(writer, sheet_name="4_Stok_Hesap_Eslestirme", index=False)
         fiyat_sapma_df.to_excel(writer, sheet_name="5_Birim_Fiyat_Sapma", index=False)
@@ -476,7 +495,7 @@ def build_envanter_excel_bytes(
         ws.auto_filter.ref = f"A1:{get_column_letter(ws.max_column)}{ws.max_row}"
         for c in range(1, ws.max_column + 1):
             hc = ws.cell(1, c)
-            hc.fill = warn_fill if ws.title in {"8_Ters_Bakiyeler", "5_Birim_Fiyat_Sapma"} else (profit_fill if "Envanter" in ws.title or "Stok" in ws.title else navy_fill)
+            hc.fill = warn_fill if ws.title in {"8_Ters_Bakiyeler", "5_Birim_Fiyat_Sapma"} else (profit_fill if "Envanter" in ws.title or "Stok" in ws.title or "Fatura" in ws.title else navy_fill)
             hc.font = hdr_font
             hc.alignment = Alignment(horizontal="center", vertical="center")
             hc.border = bdr
@@ -497,7 +516,7 @@ def build_envanter_excel_bytes(
 
     dash = wb["0_Dashboard"]
     dash.merge_cells("A1:H1")
-    dash["A1"] = "E-DEFTER & E-FATURA ENVANTER, DEVİR KONTROLÜ & DENETİM DASHBOARD"
+    dash["A1"] = "E-DEFTER & SATIŞ FATURASI ENVANTER, DEVİR KONTROLÜ & DENETİM DASHBOARD"
     dash["A1"].fill = navy_fill
     dash["A1"].font = title_font
     dash["A1"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
@@ -507,7 +526,7 @@ def build_envanter_excel_bytes(
         ("A3:B3", "A4:B4", "DÖNEM SONU ENVANTER (15x - TL)", kpi_dict["donem_sonu_stok"]),
         ("C3:D3", "C4:D4", "SATIŞLARDA ENVANTER AZALIŞI (TL)", kpi_dict["satis_envanter_azalisi"]),
         ("E3:F3", "E4:F4", "NET SATIŞLAR (600-610 - TL)", kpi_dict["net_satislar"]),
-        ("G3:H3", "G4:H4", "FATURA XML SATIŞ MATRAHI (TL)", kpi_dict["xml_satis_matrah"]),
+        ("G3:H3", "G4:H4", "SATIŞ FATURA XML MATRAHI (TL)", kpi_dict["xml_satis_matrah"]),
     ]
     for lr, vr, lt, vn in kpis:
         dash.merge_cells(lr)
@@ -568,10 +587,10 @@ def build_envanter_excel_bytes(
 
 
 # =========================================================
-# 3. STREAMLIT PORTAL ARAYÜZÜ
+# 3. STREAMLIT PORTAL ARAYÜZÜ (AYRI E-DEFTER & SATIŞ FATURA YÜKLEME)
 # =========================================================
-st.title("e-Defter & e-Fatura Envanter, Devir ve Denetim Portalı")
-st.caption("2023–2024 e-Defter (-Y-) + Satış/Alış e-Fatura XML dosyalarıyla Dönem Sonu/Başı Envanter Devri, Satışta Envanter Azalışı, Kalem Bazlı Stok, Muavin ve Yevmiye Sorgulama")
+st.title("e-Defter & Satış Faturası Envanter ve Denetim Portalı")
+st.caption("e-Defter (-Y-) ve Satış Faturası XML dosyalarını ayrı ayrı yükleyerek Dönem Sonu/Başı Envanter Devri, Satışta Envanter Azalışı, Kalem Bazlı Stok, Muavin ve Yevmiye Sorgulama")
 
 with st.sidebar:
     st.header("Firma & Denetim Ayarları")
@@ -594,26 +613,46 @@ with st.sidebar:
 if "sorgu_kayitlari" not in st.session_state:
     st.session_state.sorgu_kayitlari = []
 
-yuklenen_dosyalar = st.file_uploader(
-    "2023–2024 e-Defter (-Y-) ve/veya Satış/Alış e-Fatura XML / ZIP Dosyalarını Yükleyin",
-    type=["xml", "zip"],
-    accept_multiple_files=True,
-)
+up_col1, up_col2 = st.columns(2)
+with up_col1:
+    yuklenen_edefter = st.file_uploader(
+        "1) e-Defter Yevmiye (-Y-) XML / ZIP Dosyalarını Yükleyin",
+        type=["xml", "zip"],
+        accept_multiple_files=True,
+        key="edefter_uploader",
+    )
+with up_col2:
+    yuklenen_faturalar = st.file_uploader(
+        "2) Satış Faturası XML / ZIP Dosyalarını Yükleyin",
+        type=["xml", "zip"],
+        accept_multiple_files=True,
+        key="satis_fatura_uploader",
+    )
 
-if not yuklenen_dosyalar:
-    st.info("Başlamak için 2023–2024 e-Defter (-Y-) ve/veya Satış/Alış e-Fatura XML/ZIP dosyalarınızı yükleyin.")
+if not yuklenen_edefter and not yuklenen_faturalar:
+    st.info("Sol/sağ yükleme alanlarından e-Defter (-Y-) ve/veya Satış Faturası XML/ZIP dosyalarını yükleyin.")
     st.stop()
 
-with st.spinner("e-Defter ve e-Fatura XML dosyaları işleniyor..."):
-    files_tuple = tuple((f.name, f.getvalue()) for f in yuklenen_dosyalar)
-    yev_df, fat_baslik_df, fat_kalem_df = islenmis_tum_xml_verisi(files_tuple)
+yev_df = pd.DataFrame()
+fat_baslik_df = pd.DataFrame()
+fat_kalem_df = pd.DataFrame()
+
+if yuklenen_edefter:
+    with st.spinner("e-Defter yevmiye kayıtları işleniyor..."):
+        edefter_tuple = tuple((f.name, f.getvalue()) for f in yuklenen_edefter)
+        yev_df = islenmis_edefter_verisi(edefter_tuple)
+
+if yuklenen_faturalar:
+    with st.spinner("Satış faturaları XML kalemleri işleniyor..."):
+        fatura_tuple = tuple((f.name, f.getvalue()) for f in yuklenen_faturalar)
+        fat_baslik_df, fat_kalem_df = islenmis_fatura_verisi(fatura_tuple)
 
 if yev_df.empty and fat_kalem_df.empty:
     st.error("Yüklenen dosyalarda geçerli e-Defter veya e-Fatura XML verisi bulunamadı.")
     st.stop()
 
 # =========================================================
-# 4. E-FATURA KALEM ANALİZİ & BİRİM FİYAT SAPMA KONTROLÜ
+# 4. SATIŞ FATURASI KALEM ANALİZİ & BİRİM FİYAT SAPMA KONTROLÜ
 # =========================================================
 if not fat_kalem_df.empty:
     vkn_temiz = firma_vkn.strip()
@@ -644,7 +683,6 @@ if not fat_kalem_df.empty:
     for col in ["Toplam_Miktar", "Ortalama_Birim_Fiyat", "Toplam_Matrah_TL", "Toplam_KDV_TL", "Genel_Toplam_TL"]:
         fatura_stok_ozet_df[col] = fatura_stok_ozet_df[col].round(2)
 
-    # Birim fiyat sapma analizi
     fiyatli = fat_kalem_df[fat_kalem_df["Birim_Fiyat"] > 0].copy()
     if not fiyatli.empty:
         medyan_map = fiyatli.groupby("Norm_Kod")["Birim_Fiyat"].median().to_dict()
@@ -671,6 +709,8 @@ else:
 # =========================================================
 # 5. E-DEFTER ENVANTER, DEVİR, SATIŞ AZALIŞI & STOK KODU EŞLEŞTİRME
 # =========================================================
+stok_hesaplar = ("150", "151", "152", "153", "157")
+
 if not yev_df.empty:
     muavin_df = yev_df.copy()
     muavin_df["Net_Hareket"] = (muavin_df["Borc"] - muavin_df["Alacak"]).round(2)
@@ -680,7 +720,6 @@ if not yev_df.empty:
         "Yevmiye_No", "Satir_No", "Borc", "Alacak", "Net_Hareket", "Aciklama", "Kaynak"
     ]]
 
-    stok_hesaplar = ("150", "151", "152", "153", "157")
     stok_df = yev_df[yev_df["Hesap_Kodu"].astype(str).str.startswith(stok_hesaplar)].copy()
     yillar = sorted(y for y in yev_df["Yil"].unique() if str(y).isdigit())
 
@@ -745,7 +784,6 @@ if not yev_df.empty:
         })
     aylik_envanter_df = pd.DataFrame(aylik_env_rows).sort_values("Ay")
 
-    # 153 Stok Kodu <-> 153 Alt Hesap Mutabakatı
     def_153 = (
         stok_df.groupby("Norm_Kod", as_index=False)
         .agg(
@@ -778,7 +816,6 @@ if not yev_df.empty:
     else:
         kod_mutabakat_df = def_153
 
-    # Mizan, Bilanço, Gelir Tablosu, Ters Bakiyeler & Cari Analiz
     mizan_df = yev_df.groupby(["Ana_Hesap", "Hesap_Kodu"], as_index=False).agg(
         Hesap_Adi=("Hesap_Adi", "first"),
         Ornek_Cari_Aciklama=("Cari_veya_Taraf", lambda s: next((x for x in s if x), "")),
@@ -930,12 +967,12 @@ m1, m2, m3, m4 = st.columns(4)
 m1.metric("Dönem Sonu Envanter (15x)", f"{_tr_fmt(donem_sonu_stok, 2)} TL")
 m2.metric("Satışlarda Envanter Azalışı (15x)", f"{_tr_fmt(satis_envanter_azalisi, 2)} TL")
 m3.metric("Defter Net Satışlar (60-61)", f"{_tr_fmt(net_satislar, 2)} TL")
-m4.metric("Fatura XML Satış Matrahı", f"{_tr_fmt(xml_satis_matrah, 2)} TL", f"Fark: {_tr_fmt(round(net_satislar - xml_satis_matrah, 2), 2)} TL")
+m4.metric("Satış Fatura XML Matrahı", f"{_tr_fmt(xml_satis_matrah, 2)} TL", f"Fark: {_tr_fmt(round(net_satislar - xml_satis_matrah, 2), 2)} TL")
 
 st.download_button(
     label="Envanter, Devir & Denetim Excel Raporunu İndir (.xlsx)",
     data=excel_bytes,
-    file_name="edefter_efatura_envanter_denetim_dashboard.xlsx",
+    file_name="edefter_satis_faturasi_envanter_dashboard.xlsx",
     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     type="primary",
 )
@@ -1011,7 +1048,7 @@ if not aylik_envanter_df.empty:
 # --- SEKMELER ---
 tabs = st.tabs([
     "Envanter Devri (2023–2024)",
-    "Fatura XML Kalemleri",
+    "Satış Fatura XML Kalemleri",
     "Aylık Stok & Satış Azalışı",
     "Stok Kodu ↔ Hesap & Fiyat Sapma",
     "Gelir Tablosu & Bilanço",
@@ -1034,9 +1071,9 @@ with tabs[0]:
         )
 
 with tabs[1]:
-    st.subheader("e-Fatura XML Mal / Hizmet Kalemleri")
+    st.subheader("Satış Faturası XML Mal / Hizmet Kalemleri")
     if fatura_stok_ozet_df.empty:
-        st.info("e-Fatura XML dosyası yüklenmedi.")
+        st.info("Henüz satış faturası XML/ZIP dosyası yüklenmedi.")
     else:
         st.dataframe(
             _format_df_ondalik(
