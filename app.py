@@ -143,7 +143,6 @@ def _parse_party_info(party_wrapper):
 
 
 def iterparse_yevmiye_stream(file_obj, kaynak_adi):
-    """Büyük e-Defter XML'lerini DOM ağacını RAM'e yüklemeden satır satır okur."""
     satirlar = []
     cur_entry_no = ""
     cur_entry_date = ""
@@ -274,7 +273,6 @@ def iterparse_yevmiye_stream(file_obj, kaynak_adi):
 
 
 def iterparse_fatura_stream(file_obj, kaynak_adi):
-    """10.000+ faturada gömülü Base64 XSLT/İmza bloklarını anında temizleyerek RAM şişmesini önler."""
     fatura_no = fatura_tarihi = fatura_tipi = senaryo = ""
     para_birimi = "TRY"
     satici_vkn = satici_adi = alici_vkn = alici_adi = ""
@@ -292,14 +290,12 @@ def iterparse_fatura_stream(file_obj, kaynak_adi):
             depth += 1
             continue
 
-        # event == "end"
         depth -= 1
         if not is_invoice:
             if depth <= 1:
                 elem.clear()
             continue
 
-        # Gömülü XSLT / İmza / Base64 ekleri bellekten anında temizle
         if ln in {"UBLExtensions", "AdditionalDocumentReference", "Signature", "EmbeddedDocumentBinaryObject"}:
             elem.clear()
             continue
@@ -447,7 +443,7 @@ def _stream_zip_or_xml(file_obj, file_name, mode, out_yev, out_fat_b, out_fat_k)
 
 
 # =========================================================
-# 2. DASHBOARD EXCEL OLUŞTURMA (BÜYÜK VERİ HIZLI FORMATLAMA)
+# 2. DASHBOARD EXCEL OLUŞTURMA (HAM YEVMİYE YOK; MUAVİN DAHİL)
 # =========================================================
 def build_envanter_excel_bytes(
     devir_kontrol_df, fatura_stok_ozet_df, aylik_envanter_df,
@@ -468,7 +464,6 @@ def build_envanter_excel_bytes(
         ters_bakiyeler_df.to_excel(writer, sheet_name="8_Ters_Bakiyeler", index=False)
         cari_analiz_df.to_excel(writer, sheet_name="9_Cari_Analiz", index=False)
         mizan_df.to_excel(writer, sheet_name="10_Mizan", index=False)
-        # Excel satır sınırı 1.048.576 olduğu için güvenli kırpma
         muavin_cikti_df.head(1_000_000).to_excel(writer, sheet_name="Muavin", index=False)
         sorgu_df.to_excel(writer, sheet_name="12_Sorgulanan_Yevmiye", index=False)
 
@@ -502,7 +497,6 @@ def build_envanter_excel_bytes(
             hc.alignment = Alignment(horizontal="center", vertical="center")
             hc.border = bdr
 
-        # Yüksek satırlı Muavin sayfasında donmayı önlemek için stil sınırı
         stil_satir_limiti = min(ws.max_row, 5000 if ws.title == "Muavin" else 25000)
         for r in range(2, stil_satir_limiti + 1):
             for c in range(1, ws.max_column + 1):
@@ -594,7 +588,7 @@ def build_envanter_excel_bytes(
 
 
 # =========================================================
-# 3. STREAMLIT PORTAL ARAYÜZÜ (YÜKSEK HACİM OPTİMİZE)
+# 3. STREAMLIT PORTAL ARAYÜZÜ
 # =========================================================
 st.title("e-Defter & Satış Faturası Envanter ve Denetim Portalı")
 st.caption("24 Aylık e-Defter (-Y-) + 10.000+ Satış Faturası XML/ZIP için Bellek Dostu Akış İşleme")
@@ -707,7 +701,6 @@ if analiz_baslat:
 
     if yev_list:
         df_y = pd.DataFrame(yev_list)
-        # Bellek tasarrufu için tekrarlayan metin sütunlarını category yap
         for c_cat in ["Yil", "Ay", "Ana_Hesap"]:
             df_y[c_cat] = df_y[c_cat].astype("category")
         st.session_state.yev_df = df_y
@@ -1041,7 +1034,6 @@ kpi_dict = {
     "xml_satis_matrah": xml_satis_matrah,
 }
 
-# --- HACMİ ÖZETLEYEN ÜST BİLGİ ---
 st.caption(
     f"Yüklü Veri Hacmi: {len(yev_df):,}".replace(",", ".") + " Yevmiye Satırı  |  "
     f"{len(fat_baslik_df):,}".replace(",", ".") + " Fatura Belgesi  |  "
@@ -1054,7 +1046,6 @@ m2.metric("Satışlarda Envanter Azalışı (15x)", f"{_tr_fmt(satis_envanter_az
 m3.metric("Defter Net Satışlar (60-61)", f"{_tr_fmt(net_satislar, 2)} TL")
 m4.metric("Satış Fatura XML Matrahı", f"{_tr_fmt(xml_satis_matrah, 2)} TL", f"Fark: {_tr_fmt(round(net_satislar - xml_satis_matrah, 2), 2)} TL")
 
-# Excel yalnızca istendiğinde veya ilk hazırlandığında üretilsin (RAM dostu)
 if st.button("Excel Raporunu Hazırla (.xlsx)", type="secondary"):
     with st.spinner("Biçimlendirilmiş Dashboard Excel oluşturuluyor..."):
         st.session_state.excel_bytes_cache = build_envanter_excel_bytes(
