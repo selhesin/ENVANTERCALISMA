@@ -2,9 +2,11 @@ import gc
 import io
 import os
 import re
+import tempfile
 import zipfile
 import xml.etree.ElementTree as ET
 
+import gdown
 import matplotlib.pyplot as plt
 from matplotlib.ticker import FuncFormatter
 import pandas as pd
@@ -13,6 +15,12 @@ from openpyxl import load_workbook
 from openpyxl.chart import BarChart, Reference
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
+
+os.makedirs(".streamlit", exist_ok=True)
+_cfg_path = os.path.join(".streamlit", "config.toml")
+if not os.path.exists(_cfg_path):
+    with open(_cfg_path, "w", encoding="utf-8") as _f:
+        _f.write("[server]\nmaxUploadSize = 2048\nmaxMessageSize = 2048\n")
 
 st.set_page_config(
     page_title="e-Defter & Satış Faturası Envanter ve Denetim Portalı",
@@ -442,6 +450,29 @@ def _stream_zip_or_xml(file_obj, file_name, mode, out_yev, out_fat_b, out_fat_k)
             out_fat_k.extend(fk)
 
 
+def _drive_zip_isle(drive_input, mode, out_yev, out_fat_b, out_fat_k):
+    temiz = (drive_input or "").strip()
+    if not temiz:
+        return
+    with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
+        tmp_path = tmp.name
+    try:
+        indirilen = gdown.download(url=temiz, output=tmp_path, quiet=True, fuzzy=True)
+        if indirilen and os.path.exists(indirilen):
+            with open(indirilen, "rb") as f_zip:
+                _stream_zip_or_xml(
+                    f_zip,
+                    f"drive::{os.path.basename(indirilen)}",
+                    mode,
+                    out_yev,
+                    out_fat_b,
+                    out_fat_k,
+                )
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+
 # =========================================================
 # 2. DASHBOARD EXCEL OLUŞTURMA (HAM YEVMİYE YOK; MUAVİN DAHİL)
 # =========================================================
@@ -591,7 +622,7 @@ def build_envanter_excel_bytes(
 # 3. STREAMLIT PORTAL ARAYÜZÜ
 # =========================================================
 st.title("e-Defter & Satış Faturası Envanter ve Denetim Portalı")
-st.caption("24 Aylık e-Defter (-Y-) + 10.000+ Satış Faturası XML/ZIP için Bellek Dostu Akış İşleme")
+st.caption("Limit: 2 GB (2048 MB) | Drive ZIP Linki, Dosya Yükleme ve Yerel Klasör Akış İşleme")
 
 for key_name, default_val in [
     ("yev_df", pd.DataFrame()),
@@ -617,9 +648,14 @@ with st.sidebar:
         value=40,
     )
     st.divider()
-    st.subheader("Yerel Klasör Yolu (Çok Büyük Dosyalar İçin)")
-    yerel_edefter_klasor = st.text_input("e-Defter Klasör Yolu (Opsiyonel)", placeholder=r"C:\Veriler\eDefter_2023_2024")
-    yerel_fatura_klasor = st.text_input("Satış Faturası Klasör Yolu (Opsiyonel)", placeholder=r"C:\Veriler\Satis_Faturalari")
+    st.subheader("Google Drive ZIP Linkleri")
+    edefter_drive_link = st.text_input("e-Defter ZIP Drive Linki", placeholder="https://drive.google.com/file/d/...")
+    fatura_drive_link = st.text_input("Satış Faturaları ZIP Drive Linki", placeholder="https://drive.google.com/file/d/...")
+
+    st.divider()
+    st.subheader("Yerel Klasör Yolu (Opsiyonel)")
+    yerel_edefter_klasor = st.text_input("e-Defter Klasör Yolu", placeholder=r"C:\Veriler\eDefter_2023_2024")
+    yerel_fatura_klasor = st.text_input("Satış Faturası Klasör Yolu", placeholder=r"C:\Veriler\Satis_Faturalari")
 
     if st.button("Belleği Temizle / Sıfırla", use_container_width=True):
         st.session_state.yev_df = pd.DataFrame()
@@ -637,14 +673,14 @@ with st.sidebar:
 up_col1, up_col2 = st.columns(2)
 with up_col1:
     yuklenen_edefter = st.file_uploader(
-        "1) e-Defter Yevmiye (-Y-) XML / ZIP Dosyalarını Yükleyin (24 Adet)",
+        "1) e-Defter Yevmiye (-Y-) XML / ZIP Dosyalarını Yükleyin",
         type=["xml", "zip"],
         accept_multiple_files=True,
         key="edefter_uploader",
     )
 with up_col2:
     yuklenen_faturalar = st.file_uploader(
-        "2) Satış Faturası XML / ZIP Dosyalarını Yükleyin (10.000+ Adet)",
+        "2) Satış Faturası XML / ZIP Dosyalarını Yükleyin",
         type=["xml", "zip"],
         accept_multiple_files=True,
         key="satis_fatura_uploader",
@@ -670,7 +706,8 @@ if analiz_baslat:
                 if fn.lower().endswith((".xml", ".zip")):
                     fatura_kaynaklar.append(os.path.join(root_d, fn))
 
-    toplam_adim = max(len(edefter_kaynaklar) + len(fatura_kaynaklar), 1)
+    drive_adim = (1 if edefter_drive_link.strip() else 0) + (1 if fatura_drive_link.strip() else 0)
+    toplam_adim = max(len(edefter_kaynaklar) + len(fatura_kaynaklar) + drive_adim, 1)
     adim = 0
 
     for item in edefter_kaynaklar:
@@ -684,6 +721,11 @@ if analiz_baslat:
             item.seek(0)
             _stream_zip_or_xml(item, item.name, "edefter", yev_list, fat_b_list, fat_k_list)
 
+    if edefter_drive_link.strip():
+        adim += 1
+        prog.progress(min(adim / toplam_adim, 1.0), text="e-Defter ZIP Drive üzerinden çekiliyor...")
+        _drive_zip_isle(edefter_drive_link, "edefter", yev_list, fat_b_list, fat_k_list)
+
     for item in fatura_kaynaklar:
         adim += 1
         if isinstance(item, str):
@@ -696,6 +738,11 @@ if analiz_baslat:
                 prog.progress(min(adim / toplam_adim, 1.0), text=f"Fatura okunuyor ({adim}/{toplam_adim}): {item.name}")
             item.seek(0)
             _stream_zip_or_xml(item, item.name, "fatura", yev_list, fat_b_list, fat_k_list)
+
+    if fatura_drive_link.strip():
+        adim += 1
+        prog.progress(min(adim / toplam_adim, 1.0), text="Satış faturaları ZIP Drive üzerinden çekiliyor...")
+        _drive_zip_isle(fatura_drive_link, "fatura", yev_list, fat_b_list, fat_k_list)
 
     prog.empty()
 
@@ -723,7 +770,7 @@ fat_baslik_df = st.session_state.fat_baslik_df
 fat_kalem_df = st.session_state.fat_kalem_df
 
 if yev_df.empty and fat_kalem_df.empty:
-    st.info("Dosyaları seçtikten sonra **Verileri İşle ve Analizi Başlat / Güncelle** butonuna basın.")
+    st.info("Dosyaları seçin veya Drive ZIP linki girin; ardından **Verileri İşle ve Analizi Başlat / Güncelle** butonuna basın.")
     st.stop()
 
 # =========================================================
